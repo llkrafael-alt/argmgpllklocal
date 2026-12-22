@@ -86,8 +86,12 @@ export interface QaQcSample {
 export interface OreasStockEntry {
   id: string;
   code: string;        // e.g. "R11530"
-  quantity: number;    // Qtd recebida (ex: 20)
-  date: string;        // YYYY-MM-DD (Data de entrada)
+  quantity: number;    // Qtd recebida (entrada) ou delta de ajuste (contado - saldo calculado)
+  entryType?: 'entry' | 'adjustment'; // Default 'entry' para compatibilidade com registros antigos
+  countedQuantity?: number; // Contagem física informada (apenas para entryType === 'adjustment')
+  previousBalance?: number; // Saldo calculado imediatamente antes do ajuste
+  date: string;        // YYYY-MM-DD (Data de entrada ou ajuste)
+  adjustedAt?: string; // ISO string com data e hora exatas do ajuste de inventário
   lotOrNotes?: string; // e.g. "250c", "Lote 2026-A"
   createdById?: string;
   createdByName?: string;

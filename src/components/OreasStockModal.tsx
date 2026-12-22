@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import { OreasStockEntry, SampleShipmentAR, User } from '../types';
-import { calculateOreasBalances, OreasStockSummaryItem } from '../utils/oreasStock';
+import {
+  calculateOreasBalances,
+  createInventoryAdjustmentEntry,
+  getAvailableStockForCode,
+  isAdjustmentEntry,
+  OreasStockSummaryItem,
+} from '../utils/oreasStock';
 import {
   Boxes,
   X,
@@ -45,11 +51,12 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [isAddingEntry, setIsAddingEntry] = useState(false);
+  const [formMode, setFormMode] = useState<'count' | 'entry'>('count');
   const [expandedCode, setExpandedCode] = useState<string | null>(null);
   const [codeToDelete, setCodeToDelete] = useState<OreasStockSummaryItem | null>(null);
   const [isInternalReportOpen, setIsInternalReportOpen] = useState(false);
 
-  // New Entry Form State
+  // Form State (Entry or Physical Count Adjustment)
   const [code, setCode] = useState('');
   const [quantity, setQuantity] = useState<number>(10);
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -77,6 +84,17 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
 
   const existingCodes = Array.from(new Set(summaries.map((s) => s.code)));
 
+  const previewBalance =
+    code.trim() !== ''
+      ? getAvailableStockForCode(code.trim(), oreasStockEntries, ars).availableStock
+      : null;
+
+  const openForm = (mode: 'count' | 'entry') => {
+    setFormMode(mode);
+    setFormError('');
+    setIsAddingEntry(true);
+  };
+
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -87,23 +105,44 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
       return;
     }
 
-    if (quantity <= 0) {
-      setFormError('A quantidade recebida deve ser maior que zero.');
-      return;
+    if (formMode === 'count') {
+      if (!Number.isFinite(quantity) || quantity < 0) {
+        setFormError('A contagem física deve ser zero ou maior.');
+        return;
+      }
+
+      const adjustmentEntry = createInventoryAdjustmentEntry({
+        code: trimmedCode,
+        countedQuantity: quantity,
+        entries: oreasStockEntries,
+        ars,
+        date: date || new Date().toISOString().split('T')[0],
+        lotOrNotes: lotOrNotes.trim() || undefined,
+        createdById: activeUser.id,
+        createdByName: activeUser.name,
+      });
+
+      onSaveEntry(adjustmentEntry);
+    } else {
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        setFormError('A quantidade recebida deve ser maior que zero.');
+        return;
+      }
+
+      const newEntry: OreasStockEntry = {
+        id: `os_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        code: trimmedCode,
+        quantity,
+        entryType: 'entry',
+        date: date || new Date().toISOString().split('T')[0],
+        lotOrNotes: lotOrNotes.trim() || undefined,
+        createdById: activeUser.id,
+        createdByName: activeUser.name,
+        createdAt: new Date().toISOString(),
+      };
+
+      onSaveEntry(newEntry);
     }
-
-    const newEntry: OreasStockEntry = {
-      id: `os_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      code: trimmedCode,
-      quantity,
-      date: date || new Date().toISOString().split('T')[0],
-      lotOrNotes: lotOrNotes.trim() || undefined,
-      createdById: activeUser.id,
-      createdByName: activeUser.name,
-      createdAt: new Date().toISOString(),
-    };
-
-    onSaveEntry(newEntry);
 
     // Reset form
     setCode('');
@@ -228,12 +267,22 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
               </div>
 
               {!isAddingEntry && (
-                <button
-                  onClick={() => setIsAddingEntry(true)}
-                  className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all flex items-center gap-1.5 shadow-md shadow-purple-900/30"
-                >
-                  <Plus className="w-4 h-4" /> Nova Entrada de Estoque
-                </button>
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openForm('count')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-all flex items-center gap-1.5 shadow-md shadow-emerald-900/30"
+                  >
+                    <CheckCircle2 className="w-4 h-4" /> Informar Contagem
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openForm('entry')}
+                    className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all flex items-center gap-1.5 shadow-md shadow-purple-900/30"
+                  >
+                    <Plus className="w-4 h-4" /> Nova Entrada de Estoque
+                  </button>
+                </div>
               )}
             </div>
 
@@ -270,11 +319,11 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
                   {/* Quantity */}
                   <div className="flex flex-col gap-1">
                     <label className="text-[11px] font-bold text-slate-300">
-                      Qtd Recebida (un) *
+                      {formMode === 'count' ? 'Contagem Física Atual (un) *' : 'Qtd Recebida (un) *'}
                     </label>
                     <input
                       type="number"
-                      min={1}
+                      min={formMode === 'count' ? 0 : 1}
                       value={quantity}
                       onChange={(e) => setQuantity(Number(e.target.value))}
                       className="px-3 py-2 rounded-lg border border-slate-700 bg-slate-900 font-mono text-white text-xs font-bold outline-none focus:border-purple-500"
@@ -309,20 +358,32 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsAddingEntry(false)}
-                    className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-400 text-xs font-semibold hover:bg-slate-800"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all flex items-center gap-1.5"
-                  >
-                    <CheckCircle2 className="w-4 h-4" /> Confirmar Entrada
-                  </button>
+                <div className="flex items-center justify-between gap-2 pt-2 flex-wrap">
+                  <span className="text-[11px] text-slate-400 font-mono">
+                    {formMode === 'count' && previewBalance !== null
+                      ? `Saldo atual: ${previewBalance} un → ajuste de ${quantity - previewBalance >= 0 ? '+' : ''}${quantity - previewBalance} un (saldo final: ${quantity} un)`
+                      : formMode === 'entry' && previewBalance !== null
+                      ? `Saldo atual: ${previewBalance} un → novo saldo: ${previewBalance + (Number.isFinite(quantity) ? quantity : 0)} un`
+                      : formMode === 'count'
+                      ? 'Define o saldo exato de agora sem apagar usos antigos.'
+                      : 'Soma ao saldo atual (reabastecimento).'}
+                  </span>
+                  <div className="flex items-center gap-2 ml-auto">
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingEntry(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-400 text-xs font-semibold hover:bg-slate-800"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs transition-all flex items-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />{' '}
+                      {formMode === 'count' ? 'Confirmar Contagem' : 'Confirmar Entrada'}
+                    </button>
+                  </div>
                 </div>
               </form>
             )}
@@ -469,14 +530,25 @@ export const OreasStockModal: React.FC<OreasStockModalProps> = ({
                                     {item.entries.map((entry) => (
                                       <tr key={entry.id} className="hover:bg-slate-800/30">
                                         <td className="py-2 px-3 font-mono text-slate-300">{entry.date}</td>
-                                        <td className="py-2 px-3 font-mono font-bold text-emerald-400">+{entry.quantity} un</td>
+                                        <td
+                                          className={`py-2 px-3 font-mono font-bold ${
+                                            isAdjustmentEntry(entry)
+                                              ? entry.quantity >= 0
+                                                ? 'text-cyan-400'
+                                                : 'text-amber-400'
+                                              : 'text-emerald-400'
+                                          }`}
+                                        >
+                                          {entry.quantity >= 0 ? `+${entry.quantity}` : entry.quantity} un
+                                        </td>
                                         <td className="py-2 px-3 text-slate-300">{entry.lotOrNotes || '-'}</td>
                                         <td className="py-2 px-3 text-slate-400">{entry.createdByName || '-'}</td>
                                         <td className="py-2 px-3 text-right">
                                           <button
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              if (confirm(`Remover esta entrada de ${entry.quantity}un do OREAS ${entry.code}?`)) {
+                                              const label = isAdjustmentEntry(entry) ? 'este ajuste de inventário' : 'esta entrada';
+                                              if (confirm(`Remover ${label} de ${entry.quantity >= 0 ? '+' : ''}${entry.quantity}un do OREAS ${entry.code}?`)) {
                                                 onDeleteEntry(entry.id);
                                               }
                                             }}

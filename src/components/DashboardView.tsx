@@ -153,8 +153,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const diff = Math.round((dEnd - dStart) / (1000 * 60 * 60 * 24));
       if (diff > 0) daysCount = diff;
     }
-    return calcularEstoqueOreas(oreasStockEntries, filteredARs, daysCount);
-  }, [oreasStockEntries, filteredARs, startDate, endDate]);
+    return calcularEstoqueOreas(oreasStockEntries, filteredARs, daysCount, ars);
+  }, [oreasStockEntries, filteredARs, startDate, endDate, ars]);
 
   // ==========================================================================
   // GESTÃO OPERACIONAL (LISTAGEM DE FUROS E CADASTROS)

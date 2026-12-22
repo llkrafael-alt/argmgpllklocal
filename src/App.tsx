@@ -785,14 +785,25 @@ export default function App() {
     try {
       await saveOreasStockEntryToDb(entry);
 
-      await logUserActivity(
-        'OREAS_STOCK',
-        `Entrada Estoque OREAS ${entry.code}`,
-        '',
-        `Adicionadas +${entry.quantity} un ao estoque (${entry.lotOrNotes || 'Sem observações'}).`
-      );
-
-      triggerToast(`Entrada de estoque de OREAS ${entry.code} (+${entry.quantity}un) registrada com sucesso!`);
+      if (entry.entryType === 'adjustment') {
+        const deltaStr = entry.quantity >= 0 ? `+${entry.quantity}` : `${entry.quantity}`;
+        const countedStr = entry.countedQuantity !== undefined ? `${entry.countedQuantity} un` : 'contagem física';
+        await logUserActivity(
+          'OREAS_STOCK',
+          `Ajuste de Inventário OREAS ${entry.code}`,
+          '',
+          `Contagem física: ${countedStr} (ajuste ${deltaStr} un, saldo anterior: ${entry.previousBalance ?? '-'} un).`
+        );
+        triggerToast(`Contagem de OREAS ${entry.code} registrada! Saldo ajustado para ${countedStr}.`);
+      } else {
+        await logUserActivity(
+          'OREAS_STOCK',
+          `Entrada Estoque OREAS ${entry.code}`,
+          '',
+          `Adicionadas +${entry.quantity} un ao estoque (${entry.lotOrNotes || 'Sem observações'}).`
+        );
+        triggerToast(`Entrada de estoque de OREAS ${entry.code} (+${entry.quantity}un) registrada com sucesso!`);
+      }
     } catch (err: any) {
       console.error('Erro ao salvar entrada de estoque de OREAS:', err);
       triggerToast(`Erro ao salvar no banco: ${err?.message || 'Falha na conexão'}`);

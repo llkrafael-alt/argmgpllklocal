@@ -1,4 +1,5 @@
 import { SampleShipmentAR, DrillHole, OreasStockEntry, ProductionLog } from '../types';
+import { calculateOreasBalances, getSampleOreasProduct } from './oreasStock';
 
 /**
  * Utilitários puros de agregação para o Dashboard Analítico de Remessas & QA/QC
@@ -373,25 +374,25 @@ export function furosPorSituacao(
 export function calcularEstoqueOreas(
   oreasStockEntries: OreasStockEntry[],
   filteredARs: SampleShipmentAR[] = [],
-  periodDays = 30
+  periodDays = 30,
+  allARs?: SampleShipmentAR[]
 ): OreasAnalyticsSummary {
   const stockMap = new Map<string, { currentStock: number; lotOrNotes?: string }>();
+  const arSourceForBalance = allARs ?? filteredARs;
 
-  // 1. Saldo atual por code a partir de OreasStockEntry (soma de quantity)
-  if (Array.isArray(oreasStockEntries)) {
-    for (const entry of oreasStockEntries) {
-      if (!entry) continue;
-      const rawCode = (entry.code || '').trim().toUpperCase();
-      if (!rawCode) continue;
-
-      const qty = typeof entry.quantity === 'number' && !isNaN(entry.quantity) ? entry.quantity : 0;
-      const existing = stockMap.get(rawCode) || { currentStock: 0, lotOrNotes: entry.lotOrNotes };
-      existing.currentStock += qty;
-      if (!existing.lotOrNotes && entry.lotOrNotes) {
-        existing.lotOrNotes = entry.lotOrNotes;
-      }
-      stockMap.set(rawCode, existing);
-    }
+  // 1. Saldo real atual por code (entradas + ajustes de inventário - usos em ARs)
+  const balances = calculateOreasBalances(
+    Array.isArray(oreasStockEntries) ? oreasStockEntries : [],
+    Array.isArray(arSourceForBalance) ? arSourceForBalance : []
+  );
+  for (const item of balances) {
+    const rawCode = (item.code || '').trim().toUpperCase();
+    if (!rawCode) continue;
+    const latestNote = item.entries.find((e) => e.lotOrNotes)?.lotOrNotes;
+    stockMap.set(rawCode, {
+      currentStock: item.currentStock,
+      lotOrNotes: latestNote,
+    });
   }
 
   // 2. Consumo no período a partir de qaqcSamples nas ARs filtradas
@@ -408,8 +409,8 @@ export function calcularEstoqueOreas(
         const isOreas = qType === 'OREAS' || qType.includes('OREAS') || Boolean(q.oreasProduct);
         if (!isOreas) continue;
 
-        // O código do produto OREAS pode estar em oreasProduct (ex: "250c") ou em code
-        const oreasCode = (q.oreasProduct || q.code || '').trim().toUpperCase();
+        // Somente contabiliza consumo quando há produto OREAS escolhido
+        const oreasCode = getSampleOreasProduct(q).toUpperCase();
         if (!oreasCode) continue;
 
         const consumedQty = typeof q.quantity === 'number' && q.quantity > 0 ? q.quantity : 1;

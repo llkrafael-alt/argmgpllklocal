@@ -813,15 +813,21 @@ export function generateARsForSampleRange(
     }];
   }
 
-  // Fallback for > 200 samples
-  const startDetails = parseSampleCodeDetails(startCode);
-  const endDetails = parseSampleCodeDetails(endCode);
-  const prefix = startDetails?.prefix || 'S';
-  const padLength = Math.max(startDetails?.padLength || 0, endDetails?.padLength || 0);
-
-  const formatCode = (num: number) => {
-    return prefix + String(num).padStart(padLength, '0');
-  };
+  // Multi-AR split (> 200 samples): preserve actual continuous or non-continuous sub-ranges
+  const parsedRangeChunks = normalizedRanges
+    .map((r) => {
+      const startInfo = parseSampleCodeDetails(r.firstSampleCode);
+      const endInfo = parseSampleCodeDetails(r.lastSampleCode);
+      if (!startInfo || !endInfo || endInfo.num < startInfo.num) return null;
+      return {
+        prefix: (startInfo.prefix || endInfo.prefix || 'S').toUpperCase(),
+        padLength: Math.max(startInfo.padLength, endInfo.padLength),
+        startNum: startInfo.num,
+        endNum: endInfo.num,
+        remainingStart: startInfo.num,
+      };
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null);
 
   const baseSize = Math.floor(total / numARs);
   let remainder = total % numARs;
@@ -835,6 +841,91 @@ export function generateARsForSampleRange(
     }
     arSizes.push(size);
   }
+
+  // Build exact SampleRange[] slices per AR across all source ranges
+  const arRangeSlices: SampleRange[][] = [];
+  let chunkIdx = 0;
+
+  for (let i = 0; i < numARs; i++) {
+    let needed = arSizes[i];
+    const slices: SampleRange[] = [];
+
+    while (needed > 0 && chunkIdx < parsedRangeChunks.length) {
+      const chunk = parsedRangeChunks[chunkIdx];
+      const available = chunk.endNum - chunk.remainingStart + 1;
+      const take = Math.min(needed, available);
+      const sliceFrom = chunk.remainingStart;
+      const sliceTo = sliceFrom + take - 1;
+
+      slices.push({
+        firstSampleCode: `${chunk.prefix}${String(sliceFrom).padStart(chunk.padLength, '0')}`,
+        lastSampleCode: `${chunk.prefix}${String(sliceTo).padStart(chunk.padLength, '0')}`,
+      });
+
+      chunk.remainingStart += take;
+      needed -= take;
+
+      if (chunk.remainingStart > chunk.endNum) {
+        chunkIdx += 1;
+      }
+    }
+
+    arRangeSlices.push(slices);
+  }
+
+  // Pre-compute numeric bounds for accurate prefix-aware QA/QC assignment
+  const arBounds = arRangeSlices.map((slices) =>
+    slices
+      .map((s) => {
+        const from = parseSampleCodeDetails(s.firstSampleCode);
+        const to = parseSampleCodeDetails(s.lastSampleCode);
+        if (!from || !to) return null;
+        return {
+          prefix: from.prefix.toUpperCase(),
+          fromNum: from.num,
+          toNum: to.num,
+        };
+      })
+      .filter((b): b is NonNullable<typeof b> => b !== null)
+  );
+
+  // Assign every QA/QC sample to the exact AR whose range contains it (never drop manual entries)
+  const qaqcBuckets: any[][] = Array.from({ length: numARs }, () => []);
+  (initialData?.qaqcSamples || []).forEach((sample) => {
+    const sDetails = parseSampleCodeDetails(sample.code);
+    if (sDetails && typeof sDetails.num === 'number') {
+      const sPrefix = sDetails.prefix.toUpperCase();
+      const sNum = sDetails.num;
+
+      const exactIdx = arBounds.findIndex((bounds) =>
+        bounds.some((b) => b.prefix === sPrefix && sNum >= b.fromNum && sNum <= b.toNum)
+      );
+
+      if (exactIdx !== -1) {
+        qaqcBuckets[exactIdx].push(sample);
+        return;
+      }
+
+      // Fallback for manual out-of-range sample: attach to closest AR with same prefix, else AR 0
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      arBounds.forEach((bounds, arIdx) => {
+        bounds.forEach((b) => {
+          if (b.prefix !== sPrefix) return;
+          const dist = sNum < b.fromNum ? b.fromNum - sNum : sNum - b.toNum;
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = arIdx;
+          }
+        });
+      });
+      qaqcBuckets[bestIdx].push(sample);
+      return;
+    }
+
+    // If code cannot be parsed numerically, assign to the first AR
+    qaqcBuckets[0].push(sample);
+  });
 
   const generatedARs: {
     arCode: string;
@@ -854,15 +945,13 @@ export function generateARsForSampleRange(
     qaqcSamples?: any[];
   }[] = [];
 
-  let currentNum = startDetails?.num || 1;
   const tempARList = [...existingARs];
 
   for (let i = 0; i < numARs; i++) {
     const size = arSizes[i];
-    const fromNum = currentNum;
-    const toNum = currentNum + size - 1;
-    const arStartCode = formatCode(fromNum);
-    const arEndCode = formatCode(toNum);
+    const arRange = arRangeSlices[i];
+    const arStartCode = arRange[0]?.firstSampleCode || startCode;
+    const arEndCode = arRange[arRange.length - 1]?.lastSampleCode || endCode;
 
     let arCode = '';
     if (initialData?.customArCode && initialData.customArCode.trim()) {
@@ -872,7 +961,6 @@ export function generateARsForSampleRange(
     }
     tempARList.push({ arCode });
 
-    const arRange: SampleRange[] = [{ firstSampleCode: arStartCode, lastSampleCode: arEndCode }];
     const packingPlan = generatePackingPlan(arStartCode, arEndCode, 10, arRange);
     const volumeCount = packingPlan.isValid && packingPlan.totalVolumes > 0
       ? packingPlan.totalVolumes
@@ -884,16 +972,6 @@ export function generateARsForSampleRange(
 
     const baseNotes = initialData?.notes ? initialData.notes : (numARs > 1 ? `AR automatizado (${i + 1}/${numARs})` : 'AR gerado automaticamente');
     const arNotes = numARs > 1 && initialData?.notes ? `${initialData.notes} (${i + 1}/${numARs})` : baseNotes;
-
-    // Filter QA/QC samples that belong to this AR's sample range
-    const arQaqc = (initialData?.qaqcSamples || []).filter((sample) => {
-      const sDetails = parseSampleCodeDetails(sample.code);
-      if (sDetails && typeof sDetails.num === 'number') {
-        return sDetails.num >= fromNum && sDetails.num <= toNum;
-      }
-      // If code cannot be parsed numerically, assign to the first AR
-      return i === 0;
-    });
 
     generatedARs.push({
       arCode,
@@ -910,10 +988,8 @@ export function generateARsForSampleRange(
       createdById: activeUser.id,
       createdByName: activeUser.name,
       notes: arNotes,
-      qaqcSamples: arQaqc,
+      qaqcSamples: qaqcBuckets[i],
     });
-
-    currentNum = toNum + 1;
   }
 
   return generatedARs;

@@ -26,7 +26,37 @@ export function getSampleOreasProduct(sample: Partial<QaQcSample>): string {
   if (sample.oreasProduct && sample.oreasProduct.trim()) {
     return sample.oreasProduct.trim();
   }
-  return (sample.notes || sample.code || '').trim();
+  return (sample.notes || '').trim();
+}
+
+/**
+ * Deduplicates OREAS samples within a single AR by normalized sample code so
+ * repeating the same sample code never deducts stock more than once.
+ * Only samples with a chosen OREAS product are eligible for stock deduction.
+ */
+function getDeduplicatedOreasSamplesForStock(samples: QaQcSample[]): QaQcSample[] {
+  const bySampleCode = new Map<string, QaQcSample>();
+  const withoutCode: QaQcSample[] = [];
+
+  for (const sample of samples) {
+    const type = (sample.type || '').trim().toUpperCase();
+    if (type !== 'OREAS') continue;
+
+    const product = getSampleOreasProduct(sample);
+    if (!product) continue;
+
+    const normCode = (sample.code || '').trim().toUpperCase();
+    if (!normCode) {
+      withoutCode.push(sample);
+      continue;
+    }
+
+    if (!bySampleCode.has(normCode)) {
+      bySampleCode.set(normCode, sample);
+    }
+  }
+
+  return [...bySampleCode.values(), ...withoutCode];
 }
 
 /**
@@ -64,10 +94,8 @@ export function calculateOreasBalances(
   ars.forEach((ar) => {
     if (!ar.qaqcSamples) return;
 
-    ar.qaqcSamples.forEach((sample) => {
-      const type = (sample.type || '').trim().toUpperCase();
-      if (type !== 'OREAS') return;
-
+    const oreasSamples = getDeduplicatedOreasSamplesForStock(ar.qaqcSamples);
+    oreasSamples.forEach((sample) => {
       const product = getSampleOreasProduct(sample);
       const key = product.toUpperCase();
       if (!key) return;
@@ -155,8 +183,8 @@ export function getAvailableStockForCode(
     .filter((ar) => !currentArIdToExclude || ar.id !== currentArIdToExclude)
     .reduce((sum, ar) => {
       if (!ar.qaqcSamples) return sum;
-      const arUsed = ar.qaqcSamples
-        .filter((s) => (s.type || '').trim().toUpperCase() === 'OREAS' && getSampleOreasProduct(s).toUpperCase() === normProduct)
+      const arUsed = getDeduplicatedOreasSamplesForStock(ar.qaqcSamples)
+        .filter((s) => getSampleOreasProduct(s).toUpperCase() === normProduct)
         .reduce((qtySum, s) => qtySum + (s.quantity && s.quantity > 0 ? s.quantity : 1), 0);
       return sum + arUsed;
     }, 0);

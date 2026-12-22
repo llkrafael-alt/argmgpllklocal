@@ -10,6 +10,7 @@ import {
   validateQaqcSamplesForHoleType,
 } from '../constants/holeTypes';
 import { QaqcGridInput } from './QaqcGridInput';
+import { getCompleteRangesForAutoFill } from '../utils/qaqcAutoFill';
 import {
   X,
   CheckCircle2,
@@ -69,6 +70,7 @@ export const NewHoleModal: React.FC<NewHoleModalProps> = ({
   const [shipmentDate, setShipmentDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [notes, setNotes] = useState<string>('');
   const [qaqcSamples, setQaqcSamples] = useState<QaQcSample[]>([]);
+  const [autoFillRanges, setAutoFillRanges] = useState<SampleRange[]>([]);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [modalSessionId, setModalSessionId] = useState<number>(() => Date.now());
 
@@ -85,6 +87,7 @@ export const NewHoleModal: React.FC<NewHoleModalProps> = ({
     setShipmentDate(new Date().toISOString().split('T')[0]);
     setNotes('');
     setQaqcSamples([]);
+    setAutoFillRanges([]);
   };
 
   useEffect(() => {
@@ -114,6 +117,28 @@ export const NewHoleModal: React.FC<NewHoleModalProps> = ({
     () => validateQaqcSamplesForHoleType(qaqcSamples, sampleRanges, selectedHoleType),
     [qaqcSamples, sampleRanges, selectedHoleType]
   );
+
+  // Filter complete ranges that pass hole-type prefix rules for automatic QA/QC fill
+  const filterValidRangesForAutoFill = (
+    ranges: SampleRange[],
+    holeType: HoleType | null,
+    requireMatchingPadLength: boolean
+  ): SampleRange[] => {
+    if (!holeType) return [];
+    const complete = getCompleteRangesForAutoFill(ranges, { requireMatchingPadLength });
+    return complete.filter((r) => validateSampleRangesForHoleType([r], holeType).isValid);
+  };
+
+  useEffect(() => {
+    if (!isOpen || !selectedHoleType) return;
+    const timer = window.setTimeout(() => {
+      const next = filterValidRangesForAutoFill(sampleRanges, selectedHoleType, true);
+      if (next.length > 0) {
+        setAutoFillRanges(next);
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, sampleRanges, selectedHoleType]);
 
   if (!isOpen) return null;
 
@@ -152,8 +177,15 @@ export const NewHoleModal: React.FC<NewHoleModalProps> = ({
 
   const handleBlurRange = (index: number, field: keyof SampleRange, value: string) => {
     const normalized = normalizeSampleCode(value);
+    const updatedRanges = sampleRanges.map((r, i) =>
+      i === index ? { ...r, [field]: normalized } : r
+    );
     if (normalized !== value) {
       handleUpdateRange(index, field, normalized);
+    }
+    const nextAuto = filterValidRangesForAutoFill(updatedRanges, selectedHoleType, false);
+    if (nextAuto.length > 0) {
+      setAutoFillRanges(nextAuto);
     }
   };
 
@@ -674,6 +706,7 @@ export const NewHoleModal: React.FC<NewHoleModalProps> = ({
                 codeWarningMessages={qaqcLetterValidation.warningMessages}
                 invalidCodeCount={qaqcLetterValidation.invalidCount}
                 expectedLetterHint={expectedQaqcHint}
+                autoFillRanges={autoFillRanges}
               />
             </div>
 

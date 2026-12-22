@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { QaQcSample, OreasStockEntry, SampleShipmentAR } from '../types';
+import { QaQcSample, OreasStockEntry, SampleShipmentAR, SampleRange } from '../types';
 import { getAvailableStockForCode } from '../utils/oreasStock';
+import { generateAutoQaqcSamplesForRanges } from '../utils/qaqcAutoFill';
 import {
   ShieldCheck,
   Layers,
@@ -44,6 +45,7 @@ interface QaqcGridInputProps {
   codeWarningMessages?: string[];
   invalidCodeCount?: number;
   expectedLetterHint?: string;
+  autoFillRanges?: SampleRange[];
 }
 
 const generateId = () => `q_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -132,6 +134,7 @@ export const QaqcGridInput: React.FC<QaqcGridInputProps> = ({
   codeWarningMessages = [],
   invalidCodeCount,
   expectedLetterHint,
+  autoFillRanges,
 }) => {
   const samplePrefixPlaceholder =
     expectedLetterHint && expectedLetterHint.length === 1 ? expectedLetterHint : 'R';
@@ -163,6 +166,18 @@ export const QaqcGridInput: React.FC<QaqcGridInputProps> = ({
     (initialSamples || []).map((s) => `${s.type}:${s.code}:${s.oreasProduct || ''}:${s.duplicateMeter || ''}`).join('|')
   );
 
+  // Track latest rows and auto-inserted codes so auto-fill never overwrites or recreates user edits/deletions
+  const oreasRowsRef = useRef<OreasRow[]>(oreasRows);
+  const blkRowsRef = useRef<SingleRow[]>(blkRows);
+  const dupRowsRef = useRef<DupRow[]>(dupRows);
+  const onChangeRef = useRef(onChange);
+  const processedAutoCodesRef = useRef<Set<string>>(new Set());
+
+  oreasRowsRef.current = oreasRows;
+  blkRowsRef.current = blkRows;
+  dupRowsRef.current = dupRows;
+  onChangeRef.current = onChange;
+
   useEffect(() => {
     const arIdChanged = prevArIdRef.current !== currentArId;
     const resetKeyChanged = resetKey !== undefined && prevResetKeyRef.current !== resetKey;
@@ -178,7 +193,13 @@ export const QaqcGridInput: React.FC<QaqcGridInputProps> = ({
       prevArIdRef.current = currentArId;
       prevResetKeyRef.current = resetKey;
       prevSamplesSignatureRef.current = currentSignature;
+      if (arIdChanged || resetKeyChanged) {
+        processedAutoCodesRef.current = new Set();
+      }
       const initial = buildInitialRows(initialSamples || []);
+      oreasRowsRef.current = initial.oreas;
+      blkRowsRef.current = initial.blk;
+      dupRowsRef.current = initial.dup;
       setOreasRows(initial.oreas);
       setBlkRows(initial.blk);
       setDupRows(initial.dup);
@@ -263,8 +284,90 @@ export const QaqcGridInput: React.FC<QaqcGridInputProps> = ({
       }
     });
 
-    onChange(cleaned);
+    onChangeRef.current(cleaned);
   };
+
+  // Auto-fill QA/QC standards once per generated code from valid sampling plan ranges.
+  // Never overwrites, deletes, moves, or recreates manually inserted/edited/deleted standards.
+  useEffect(() => {
+    if (!autoFillRanges || autoFillRanges.length === 0) return;
+
+    const autoSamples = generateAutoQaqcSamplesForRanges(autoFillRanges);
+    if (autoSamples.length === 0) return;
+
+    const unseenSamples = autoSamples.filter((s) => {
+      const normCode = (s.code || '').trim().toUpperCase();
+      return normCode !== '' && !processedAutoCodesRef.current.has(normCode);
+    });
+    if (unseenSamples.length === 0) return;
+
+    const existingCodes = new Set<string>();
+    oreasRowsRef.current.forEach((r) => {
+      const c = r.code.trim().toUpperCase();
+      if (c) existingCodes.add(c);
+    });
+    blkRowsRef.current.forEach((r) => {
+      const c = r.code.trim().toUpperCase();
+      if (c) existingCodes.add(c);
+    });
+    dupRowsRef.current.forEach((r) => {
+      const c = r.code.trim().toUpperCase();
+      if (c) existingCodes.add(c);
+    });
+
+    const nextOreas = [...oreasRowsRef.current];
+    const nextBlk = [...blkRowsRef.current];
+    const nextDup = [...dupRowsRef.current];
+    let insertedAny = false;
+
+    unseenSamples.forEach((sample) => {
+      const normCode = (sample.code || '').trim().toUpperCase();
+      processedAutoCodesRef.current.add(normCode);
+
+      if (existingCodes.has(normCode)) {
+        return;
+      }
+
+      if (sample.type === 'OREAS') {
+        const blankIdx = nextOreas.findIndex((r) => r.code.trim() === '' && r.lot.trim() === '');
+        if (blankIdx !== -1) {
+          nextOreas[blankIdx] = { ...nextOreas[blankIdx], code: normCode, lot: '' };
+        } else {
+          nextOreas.push({ id: sample.id || generateId(), code: normCode, lot: '' });
+        }
+        insertedAny = true;
+      } else if (sample.type === 'BLK') {
+        const blankIdx = nextBlk.findIndex((r) => r.code.trim() === '');
+        if (blankIdx !== -1) {
+          nextBlk[blankIdx] = { ...nextBlk[blankIdx], code: normCode };
+        } else {
+          nextBlk.push({ id: sample.id || generateId(), code: normCode });
+        }
+        insertedAny = true;
+      } else if (sample.type === 'DUP') {
+        const blankIdx = nextDup.findIndex((r) => r.code.trim() === '' && r.meter.trim() === '');
+        if (blankIdx !== -1) {
+          nextDup[blankIdx] = { ...nextDup[blankIdx], code: normCode, meter: '' };
+        } else {
+          nextDup.push({ id: sample.id || generateId(), code: normCode, meter: '' });
+        }
+        insertedAny = true;
+      }
+
+      existingCodes.add(normCode);
+    });
+
+    if (insertedAny) {
+      oreasRowsRef.current = nextOreas;
+      blkRowsRef.current = nextBlk;
+      dupRowsRef.current = nextDup;
+      setOreasRows(nextOreas);
+      setBlkRows(nextBlk);
+      setDupRows(nextDup);
+      emitCleanedSamples(nextOreas, nextBlk, nextDup);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoFillRanges]);
 
   // --- OREAS Handlers ---
   const handleOreasChange = (index: number, field: 'code' | 'lot', value: string) => {

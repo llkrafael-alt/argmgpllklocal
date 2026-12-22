@@ -430,6 +430,14 @@ export function validateQaqcSamplesForHoleType(
 
   const expectedText = formatListPt(expectedLetters);
 
+  // Contagem de ocorrências para avisar sobre códigos repetidos (sem bloquear)
+  const codeOccurrences = new Map<string, number>();
+  (qaqcSamples || []).forEach((sample) => {
+    const code = normalizeSampleCode(sample.code);
+    if (!code) return;
+    codeOccurrences.set(code, (codeOccurrences.get(code) || 0) + 1);
+  });
+
   (qaqcSamples || []).forEach((sample) => {
     const code = normalizeSampleCode(sample.code);
     if (!code) return;
@@ -467,6 +475,13 @@ export function validateQaqcSamplesForHoleType(
       const lastChar = code.charAt(code.length - 1);
       rowWarnings.push(
         `Aviso (${cat} '${code}'): final '${lastChar}' diferente de ${formatListPt(QAQC_ALLOWED_END_DIGITS)} — o padrão pode estar com a numeração errada.`
+      );
+    }
+
+    // 3. Aviso não bloqueante para código repetido na grade QA/QC
+    if ((codeOccurrences.get(code) || 0) > 1) {
+      rowWarnings.push(
+        `Aviso: código '${code}' repetido na grade QA/QC — não será baixado em duplicidade no estoque.`
       );
     }
 

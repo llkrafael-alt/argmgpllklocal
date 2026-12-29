@@ -730,6 +730,83 @@ export function getQaqcSamplesForVolume<T extends { id?: string; code?: string; 
   return { oreas, blk, dup, all: volSamples };
 }
 
+export interface PackingPatternCountRow {
+  label: string;
+  count: number;
+}
+
+export interface PackingPatternsSummary {
+  oreasRows: PackingPatternCountRow[];
+  blkCount: number;
+  totalOreas: number;
+  totalCount: number;
+}
+
+/**
+ * Counts QA/QC standards for a packing plan AR: one row per OREAS code present,
+ * one row for BLK, and TOTAL summing OREAS + BLK (excluding DUP).
+ */
+export function getPackingPatternsSummary(
+  qaqcSamples: {
+    type?: string;
+    oreasProduct?: string;
+    notes?: string;
+    quantity?: number;
+  }[] = []
+): PackingPatternsSummary {
+  const oreasByCode = new Map<string, PackingPatternCountRow>();
+  let totalOreas = 0;
+  let blkCount = 0;
+  const UNDEFINED_KEY = '__SEM_PADRAO__';
+
+  (qaqcSamples || []).forEach((q) => {
+    if (!q) return;
+    const typeUpper = (q.type || '').trim().toUpperCase();
+    const qty =
+      typeof q.quantity === 'number' && Number.isFinite(q.quantity) && q.quantity > 0
+        ? q.quantity
+        : 1;
+
+    const isOreas = typeUpper.includes('OREAS') || Boolean(q.oreasProduct && q.oreasProduct.trim());
+    const isBlk =
+      typeUpper.includes('BLK') ||
+      typeUpper.includes('GESSO') ||
+      typeUpper.includes('BRANCO');
+
+    if (isOreas) {
+      const rawProduct = (q.oreasProduct?.trim() || q.notes?.trim() || '').trim();
+      const cleanedProduct = rawProduct.replace(/^OREAS\s+/i, '').trim();
+      const key = cleanedProduct ? cleanedProduct.toUpperCase() : UNDEFINED_KEY;
+      const label = !cleanedProduct ? 'OREAS (S/ PADRÃO)' : `OREAS ${cleanedProduct}`;
+
+      const existing = oreasByCode.get(key);
+      if (existing) {
+        existing.count += qty;
+      } else {
+        oreasByCode.set(key, { label, count: qty });
+      }
+      totalOreas += qty;
+    } else if (isBlk) {
+      blkCount += qty;
+    }
+  });
+
+  const oreasRows = Array.from(oreasByCode.entries())
+    .sort(([keyA, rowA], [keyB, rowB]) => {
+      if (keyA === UNDEFINED_KEY) return 1;
+      if (keyB === UNDEFINED_KEY) return -1;
+      return rowA.label.localeCompare(rowB.label, 'pt-BR', { numeric: true });
+    })
+    .map(([, row]) => row);
+
+  return {
+    oreasRows,
+    blkCount,
+    totalOreas,
+    totalCount: totalOreas + blkCount,
+  };
+}
+
 export function getARVolumeCount(ar: {
   startSampleCode: string;
   endSampleCode: string;

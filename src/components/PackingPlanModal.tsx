@@ -5,6 +5,7 @@ import {
   formatDateToPtBR,
   findVolumeForSample,
   getQaqcSamplesForVolume,
+  getPackingPatternsSummary,
 } from '../utils/calculator';
 import { AppLogo } from './AppLogo';
 import { QAQCPhotoGallery } from './QAQCPhotoGallery';
@@ -159,6 +160,9 @@ export const PackingPlanModal: React.FC<PackingPlanModalProps> = ({
 
   // Calculate max rows needed for QA/QC table
   const maxQaqcRows = Math.max(oreasList.length, blkList.length, dupList.length);
+
+  // Dynamic quantitative summary of standards (OREAS per code + BLK + TOTAL)
+  const patternsSummary = getPackingPatternsSummary(qaqcSamples);
 
   // Format date DD/MM/YYYY
   const formatDateStr = (dateStr: string) => formatDateToPtBR(dateStr);
@@ -661,6 +665,51 @@ export const PackingPlanModal: React.FC<PackingPlanModalProps> = ({
                             );
                           })
                         )}
+                      </tbody>
+                    </table>
+
+                    {/* Quantitative Summary of Standards (OREAS per code + BLK + TOTAL) */}
+                    <table className="w-full border-collapse border border-black text-xs bg-white break-inside-avoid">
+                      <thead>
+                        <tr className="bg-slate-200 border-b border-black font-black uppercase text-[9px] text-black">
+                          <th colSpan={2} className="border border-black py-0.5 px-2 text-center">
+                            QUANTITATIVO DE PADRÕES
+                          </th>
+                        </tr>
+                        <tr className="bg-slate-100 border-b border-black font-black uppercase text-[7.5px] text-black tracking-tight">
+                          <th className="border border-black py-0.5 px-2 text-left">PADRÃO</th>
+                          <th className="border border-black py-0.5 px-2 text-center w-[32%]">
+                            QUANTIDADE
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {patternsSummary.oreasRows.map((row) => (
+                          <tr key={row.label} className="border-b border-black text-[9.5px] text-black">
+                            <td className="border border-black py-0.5 px-2 font-bold text-left text-black">
+                              {row.label}
+                            </td>
+                            <td className="border border-black py-0.5 px-2 font-mono font-bold text-center text-black">
+                              {row.count}
+                            </td>
+                          </tr>
+                        ))}
+                        <tr className="border-b border-black text-[9.5px] text-black">
+                          <td className="border border-black py-0.5 px-2 font-bold text-left text-black">
+                            BLK
+                          </td>
+                          <td className="border border-black py-0.5 px-2 font-mono font-bold text-center text-black">
+                            {patternsSummary.blkCount}
+                          </td>
+                        </tr>
+                        <tr className="bg-slate-100 text-[9.5px] font-black text-black">
+                          <td className="border border-black py-0.5 px-2 uppercase text-left text-black">
+                            TOTAL
+                          </td>
+                          <td className="border border-black py-0.5 px-2 font-mono font-black text-center text-black">
+                            {patternsSummary.totalCount}
+                          </td>
+                        </tr>
                       </tbody>
                     </table>
                   </div>
